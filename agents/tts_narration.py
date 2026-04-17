@@ -1,16 +1,13 @@
 """
 agents/tts_narration.py
 
-1. Takes the scene plan's narration beats and rewrites them into
-   a single flowing narration script timed to the video duration.
-2. Sends the script to Deepgram TTS API and saves the audio file.
-
-Runs Claude for the script writing (prose quality), then Deepgram for synthesis.
+Generates per-beat narration and synthesizes one WAV file per beat.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from pathlib import Path
 
@@ -19,36 +16,31 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from core.config import get_config
 from core.llm import LLMTask, get_llm
-from core.state import AgentState, JobStatus, NarrationResult
+from core.state import AgentState, BeatAudio, BeatManifest, JobStatus, NarrationResult
 from utils.llm_content import normalize_response_content
 
-_NARRATION_SYSTEM_PROMPT = """You are a mathematics educator writing narration for an animated video.
-Write clear, engaging narration that matches the pacing of the animation.
+_NARRATION_SYSTEM_PROMPT = """You are writing per-beat narration for a math animation.
+Output ONLY valid JSON - no fences, no explanation:
+
+{
+    "beats": [
+        {
+            "beat_index": 0,
+            "narration": "The narration text for this beat only"
+        }
+    ]
+}
 
 Rules:
-- Write in plain, spoken English — not academic prose.
-- Explain each visual element as it appears.
-- Keep sentences short and pauseable.
-- Match the target duration: aim for roughly 130 words per minute of speaking time.
-- Do NOT include stage directions, timestamps, or speaker labels.
-- Output ONLY the narration text, nothing else.
-"""
-
-_NARRATION_PROMPT_TEMPLATE = """Write narration for a {duration:.0f}-second math animation.
-
-Topic: {topic}
-Title: {title}
-
-The animation has these beats:
-{beats}
-
-Target word count: ~{word_count} words (at 130 words/minute for {duration:.0f}s).
-
-Write the complete narration now:
+- Each beat's narration must fit within duration_hint_seconds * 1.1 at 130wpm.
+- 130wpm is about 2.17 words/second. Keep each beat concise.
+- Write in plain spoken English, present tense, describing what is on screen.
+- No stage directions, no "(pause)", no LaTeX notation.
+- Each beat must be self-contained.
 """
 
 # Deepgram TTS model options
-_DEEPGRAM_MODEL = "aura-asteria-en"  # Natural-sounding female voice
+_DEEPGRAM_MODEL = "aura-2-thalia-en"  # Natural-sounding female voice
 
 
 async def _synthesize_with_deepgram(
@@ -66,6 +58,7 @@ async def _synthesize_with_deepgram(
         "encoding": "linear16",
         "container": "wav",
         "sample_rate": "24000",
+        "speed": "0.8",
     }
 
     headers = {
@@ -82,44 +75,77 @@ async def _synthesize_with_deepgram(
         audio_bytes = response.content
         output_path.write_bytes(audio_bytes)
 
-    # Estimate duration: WAV header is 44 bytes, then 16-bit samples at 24kHz
-    # (bytes - 44) / (24000 * 2) = seconds
-    audio_data_bytes = max(0, len(audio_bytes) - 44)
-    estimated_duration = audio_data_bytes / (24000 * 2)
-    return estimated_duration
+    return _wav_duration_seconds(output_path)
+
+
+def _wav_duration_seconds(path: Path) -> float:
+    """Estimate WAV duration for 16-bit, 24kHz mono PCM."""
+    size_bytes = path.stat().st_size
+    audio_data_bytes = max(0, size_bytes - 44)
+    return audio_data_bytes / (24000 * 2)
+
+
+def _strip_json_fences(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("```"):
+        parts = raw.split("```")
+        payload = parts[1] if len(parts) > 1 else raw
+        if payload.startswith("json"):
+            payload = payload[4:]
+        return payload.strip()
+    return raw
+
+
+async def _synthesize_all_beats(
+    beat_entries: list[tuple[int, str]],
+    audio_dir: Path,
+    api_key: str,
+) -> list[tuple[int, str, float]]:
+    """Synthesize each beat narration concurrently."""
+    tasks = []
+    paths: list[Path] = []
+
+    for beat_index, text in beat_entries:
+        beat_path = audio_dir / f"beat_{beat_index}.wav"
+        paths.append(beat_path)
+        tasks.append(_synthesize_with_deepgram(text, beat_path, api_key))
+
+    durations = await asyncio.gather(*tasks)
+    return [
+        (beat_index, str(paths[i]), durations[i])
+        for i, (beat_index, _) in enumerate(beat_entries)
+    ]
 
 
 def run_tts_narration(state: AgentState) -> AgentState:
-    """LangGraph node: write narration script and synthesize audio."""
+    """LangGraph node: write per-beat narration and synthesize beat WAVs."""
     start = time.time()
     state.status = JobStatus.NARRATING
 
     cfg = get_config()
     assert state.scene_plan is not None
 
-    # Use actual video duration if available, otherwise scene plan hint
-    duration = (
-        state.execution_result.actual_duration_seconds
-        if state.execution_result and state.execution_result.actual_duration_seconds
-        else state.scene_plan.total_duration_hint_seconds
-    )
-
-    # ── Step 1: Write narration script with Claude ─────────────────────────
     llm, _ = get_llm(LLMTask.NARRATION, temperature=0.4)
 
-    beats_text = "\n".join(
-        f"Beat {b.index} ({b.duration_hint_seconds:.0f}s): {b.narration_beat}"
-        for b in state.scene_plan.beats
-    )
+    beats_lines: list[str] = []
+    for b in state.scene_plan.beats:
+        budget_seconds = b.duration_hint_seconds * 1.1
+        word_budget = int(budget_seconds * 2.17)
+        beats_lines.append(
+            (
+                f"- beat_index={b.index} | concept={b.concept} | "
+                f"duration_hint_seconds={b.duration_hint_seconds:.2f} | "
+                f"duration_with_buffer={budget_seconds:.2f}s | "
+                f"target_max_words={word_budget} | "
+                f"guidance={b.narration_beat}"
+            )
+        )
+    beats_text = "\n".join(beats_lines)
 
-    target_words = int(duration / 60 * 130)
-
-    prompt = _NARRATION_PROMPT_TEMPLATE.format(
-        duration=duration,
-        topic=state.scene_plan.topic,
-        title=state.scene_plan.title,
-        beats=beats_text,
-        word_count=target_words,
+    prompt = (
+        "Beats to narrate:\n"
+        f"{beats_text}\n\n"
+        "Return JSON for every beat index exactly once."
     )
 
     messages = [
@@ -128,21 +154,59 @@ def run_tts_narration(state: AgentState) -> AgentState:
     ]
 
     response = llm.invoke(messages)
-    script = normalize_response_content(response.content).strip()
+    payload = _strip_json_fences(normalize_response_content(response.content))
+    data = json.loads(payload)
 
-    # ── Step 2: Synthesize with Deepgram ───────────────────────────────────
+    beats_json = data.get("beats", [])
+    narration_by_index: dict[int, str] = {}
+    for item in beats_json:
+        idx = int(item["beat_index"])
+        narration = str(item.get("narration", "")).strip()
+        if narration:
+            narration_by_index[idx] = narration
+
+    # Fallback for missing beats to keep pipeline robust.
+    for b in state.scene_plan.beats:
+        narration_by_index.setdefault(b.index, b.narration_beat)
+
+    script = "\n".join(narration_by_index[b.index] for b in state.scene_plan.beats)
+
     audio_dir = cfg.manim_output_dir.resolve() / "audio"
     audio_dir.mkdir(parents=True, exist_ok=True)
-    audio_path = audio_dir / "narration.wav"
 
-    audio_duration = asyncio.run(
-        _synthesize_with_deepgram(script, audio_path, cfg.deepgram_api_key)
+    ordered_entries = [
+        (b.index, narration_by_index[b.index]) for b in state.scene_plan.beats
+    ]
+    synthesized = asyncio.run(
+        _synthesize_all_beats(ordered_entries, audio_dir, cfg.deepgram_api_key)
     )
+
+    beat_audio_items: list[BeatAudio] = []
+    for beat_index, audio_path, raw_duration in synthesized:
+        beat_audio_items.append(
+            BeatAudio(
+                beat_index=beat_index,
+                narration_text=narration_by_index[beat_index],
+                audio_path=audio_path,
+                raw_duration_seconds=raw_duration,
+                target_duration_seconds=raw_duration,
+                atempo_factor=1.0,
+            )
+        )
+
+    beat_audio_items.sort(key=lambda x: x.beat_index)
+    total_audio_duration = sum(b.raw_duration_seconds for b in beat_audio_items)
+
+    state.beat_manifest = BeatManifest(
+        beats=beat_audio_items,
+        total_audio_duration_seconds=total_audio_duration,
+    )
+    state.per_beat_durations = [b.raw_duration_seconds for b in beat_audio_items]
 
     state.narration_result = NarrationResult(
         script=script,
-        audio_path=str(audio_path),
-        audio_duration_seconds=audio_duration,
+        audio_path=None,
+        audio_duration_seconds=total_audio_duration,
     )
 
     state.timings["tts_narration"] = time.time() - start

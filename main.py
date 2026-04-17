@@ -24,6 +24,7 @@ from core.graph import build_graph
 from core.state import AgentState, JobStatus
 from utils.logger import (
     log_agent,
+    log_beat_manifest,
     log_code,
     log_error,
     log_retry,
@@ -81,9 +82,17 @@ def generate_animation(prompt: str, job_id: str | None = None) -> AgentState:
                 log_scene_plan(state.scene_plan)
 
             elif node_name == "skill_loader" and state.loaded_skills:
+                log_agent("skill_loader", f"Loaded {len(state.loaded_skills)} skills")
+
+            elif node_name == "tts_narration" and state.beat_manifest:
                 log_agent(
-                    "skill_loader", f"Loaded {len(state.loaded_skills)} skill files"
+                    "tts_narration",
+                    f"Generated {len(state.beat_manifest.beats)} beat audio clips",
                 )
+
+            elif node_name == "beat_aligner" and state.beat_manifest:
+                log_agent("beat_aligner", "Per-beat timing aligned")
+                log_beat_manifest(state.beat_manifest)
 
             elif node_name == "code_writer" and state.generated_code:
                 attempt = state.retry_count
@@ -102,16 +111,6 @@ def generate_animation(prompt: str, job_id: str | None = None) -> AgentState:
                         log_retry(
                             state.retry_count, state.execution_result.error_summary
                         )
-
-            elif node_name == "tts_narration":
-                if state.narration_result:
-                    log_agent(
-                        "tts_narration",
-                        f"Script: {len(state.narration_result.script.split())} words",
-                    )
-                    console.print(
-                        f"\n  [italic]{state.narration_result.script[:200]}...[/]\n"
-                    )
 
             elif node_name == "assembler":
                 log_agent("assembler", "Merging video + audio")

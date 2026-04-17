@@ -28,8 +28,9 @@ Rules you must NEVER break:
 1. Output ONLY the Python code — no markdown fences, no explanation text, no comments outside the code.
 2. The file must be self-contained and runnable with: manim -q{quality} scene.py {class_name}
 3. Use ONE Scene class named exactly: GeneratedScene
-4. Use self.wait() between beats with the exact durations from the scene plan.
-5. Always include timing comments: # BEAT 0 | 5.0s  so the assembler can parse timings.
+4. Use self.wait() between beats with the exact pre-computed timing manifest values.
+5. Every self.wait() for a beat must be preceded by: # BEAT_{index} | {duration}s
+    Example: # BEAT_2 | 6.40s
 6. LaTeX strings must use raw strings: r"\\frac{{a}}{{b}}" syntax.
 7. Import only from manim — no external dependencies beyond standard library.
 8. Handle all positioning explicitly — never rely on default placement for multiple objects.
@@ -48,6 +49,9 @@ Total duration hint: {total_duration}s
 
 ### Beats
 {beats}
+
+## Beat Timing Manifest (use these EXACT values for self.wait())
+{timing_manifest}
 
 ## Skill Reference (follow these exactly)
 {skills}
@@ -77,6 +81,9 @@ Topic: {topic}
 ## Skill Reference
 {skills}
 
+## Beat Timing Manifest (use these EXACT values for self.wait())
+{timing_manifest}
+
 ## Previous attempts that also failed:
 {prior_attempts}
 
@@ -84,17 +91,26 @@ Rewrite the COMPLETE file from scratch, fixing all errors. Output ONLY Python co
 """
 
 
-def _format_beats(plan) -> str:
+def _format_beats(plan, per_beat_durations: list[float]) -> str:
     lines = []
     for beat in plan.beats:
+        duration = per_beat_durations[beat.index]
         lines.append(
             f"Beat {beat.index}: {beat.concept}\n"
             f"  Objects: {', '.join(beat.objects)}\n"
-            f"  Duration: {beat.duration_hint_seconds}s\n"
+            f"  Duration: {duration}s\n"
             f"  Narration: {beat.narration_beat}\n"
             f"  Manim hints: {', '.join(beat.manim_hints)}"
         )
     return "\n\n".join(lines)
+
+
+def _format_timing_manifest(plan, per_beat_durations: list[float]) -> str:
+    lines: list[str] = []
+    for beat in plan.beats:
+        duration = per_beat_durations[beat.index]
+        lines.append(f"Beat {beat.index}: {duration:.2f}s")
+    return "\n".join(lines)
 
 
 def _extract_code(raw: str) -> str:
@@ -119,7 +135,7 @@ def _is_complete_scene_code(code: str, expected_beats: int) -> bool:
     if "self.wait(1)" not in code:
         return False
 
-    beat_markers = re.findall(r"#\s*BEAT\s+\d+\s*\|", code)
+    beat_markers = re.findall(r"#\s*BEAT_\d+\s*\|", code)
     if len(beat_markers) < expected_beats:
         return False
 
@@ -139,6 +155,9 @@ def run_code_writer(state: AgentState) -> AgentState:
     assert (
         state.scene_plan is not None
     ), "scene_plan must be set before code writer runs"
+    assert (
+        state.per_beat_durations
+    ), "per_beat_durations must be set before code_writer runs"
 
     llm, model_name = get_llm(
         LLMTask.CODE_DEBUG if state.retry_count > 0 else LLMTask.CODE_GENERATION,
@@ -146,12 +165,12 @@ def run_code_writer(state: AgentState) -> AgentState:
     )
     state.selected_llm = model_name
 
-    if not state.loaded_skills:
-        raise RuntimeError(
-            "No skills loaded in state. Ensure run_skill_loader executes before code_writer."
-        )
-
-    skills_text = format_skills_for_prompt(state.loaded_skills)
+    skills_text = (
+        format_skills_for_prompt(state.loaded_skills) if state.loaded_skills else ""
+    )
+    timing_manifest = _format_timing_manifest(
+        state.scene_plan, state.per_beat_durations
+    )
 
     if state.retry_count == 0:
         # ── First attempt ─────────────────────────────────────────────────
@@ -159,7 +178,8 @@ def run_code_writer(state: AgentState) -> AgentState:
             title=state.scene_plan.title,
             topic=state.scene_plan.topic,
             total_duration=state.scene_plan.total_duration_hint_seconds,
-            beats=_format_beats(state.scene_plan),
+            beats=_format_beats(state.scene_plan, state.per_beat_durations),
+            timing_manifest=timing_manifest,
             skills=skills_text,
         )
     else:
@@ -177,6 +197,7 @@ def run_code_writer(state: AgentState) -> AgentState:
             stderr=last.stderr[-3000:],  # last 3000 chars to stay in context
             error_summary=last.error_summary,
             skills=skills_text,
+            timing_manifest=timing_manifest,
             prior_attempts=prior or "None",
         )
 
