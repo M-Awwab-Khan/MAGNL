@@ -24,9 +24,11 @@ class Config:
     # LLM
     anthropic_api_key: str = os.getenv("ANTHROPIC_API_KEY", "")
     openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
+    groq_api_key: str = os.getenv("GROQ_API_KEY", "")
     google_api_key: str = os.getenv("GOOGLE_API_KEY", "")
     openai_model: str = os.getenv("OPENAI_MODEL", "gpt-4o")
     google_model: str = os.getenv("GOOGLE_MODEL", "gemini-pro")
+    groq_model: str = os.getenv("GROQ_MODEL", "qwen/qwen3-32b")
 
     # TTS
     deepgram_api_key: str = os.getenv("DEEPGRAM_API_KEY", "")

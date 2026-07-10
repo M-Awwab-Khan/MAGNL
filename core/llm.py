@@ -13,6 +13,7 @@ from enum import Enum
 
 from langchain_openai import ChatOpenAI
 from langchain_google_genai import ChatGoogleGenerativeAI
+from langchain_groq import ChatGroq
 from langchain_core.language_models import BaseChatModel
 
 from core.config import get_config
@@ -32,8 +33,8 @@ _TASK_ROUTING: dict[LLMTask, str] = {
     LLMTask.ORCHESTRATION: "google",
     LLMTask.MATH_UNDERSTANDING: "google",
     LLMTask.SKILL_SELECTION: "google",
-    LLMTask.CODE_GENERATION: "openai",
-    LLMTask.CODE_DEBUG: "openai",
+    LLMTask.CODE_GENERATION: "google",
+    LLMTask.CODE_DEBUG: "google",
     LLMTask.NARRATION: "google",
 }
 
@@ -49,17 +50,18 @@ def get_llm(task: LLMTask, temperature: float = 0.2) -> tuple[BaseChatModel, str
     # Determine which providers are available
     has_google = bool(cfg.google_api_key)
     has_openai = bool(cfg.openai_api_key)
+    has_groq = bool(cfg.groq_api_key)
 
-    if not has_google and not has_openai:
+    if not has_google and not has_openai and not has_groq:
         raise RuntimeError(
-            "No LLM API keys configured. Set google_API_KEY or OPENAI_API_KEY."
+            "No LLM API keys configured. Set GOOGLE_API_KEY, OPENAI_API_KEY, or GROQ_API_KEY."
         )
 
     # Resolve provider with fallback
     provider = preferred
     if provider == "google" and not has_google:
-        provider = "openai"
-    elif provider == "openai" and not has_openai:
+        provider = "groq"
+    elif provider == "groq" and not has_groq:
         provider = "google"
 
     if provider == "google":
@@ -68,17 +70,17 @@ def get_llm(task: LLMTask, temperature: float = 0.2) -> tuple[BaseChatModel, str
                 model=cfg.google_model,
                 api_key=cfg.google_api_key,
                 temperature=temperature,
-                max_tokens=8192,
+                project="manim-agent-493809",
+                vertexai=True,
             ),
             cfg.google_model,
         )
-    else:
+    elif provider == "groq":
         return (
-            ChatOpenAI(
-                model=cfg.openai_model,
-                api_key=cfg.openai_api_key,
+            ChatGroq(
+                model=cfg.groq_model,
+                api_key=cfg.groq_api_key,
                 temperature=temperature,
-                max_tokens=8192,
             ),
-            cfg.openai_model,
+            cfg.groq_model,
         )

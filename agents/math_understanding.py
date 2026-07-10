@@ -16,7 +16,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from core.llm import LLMTask, get_llm
 from core.state import AgentState, JobStatus, SceneBeat, ScenePlan
-from utils.llm_content import normalize_response_content
+from utils.llm_content import normalize_response_content, remove_thinking_trace
 
 _SYSTEM_PROMPT = """You are a mathematical animation director. Your job is to decompose a user's 
 request for a math animation into a precise, structured scene plan that a Manim code writer can execute.
@@ -78,6 +78,7 @@ def run_math_understanding(state: AgentState) -> AgentState:
             raw = raw[4:]
         raw = raw.strip()
 
+    print(f"Raw LLM response:\n{raw}\n")
     data = json.loads(raw)
 
     beats = [SceneBeat(**b) for b in data["beats"]]
