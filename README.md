@@ -143,6 +143,50 @@ python main.py "Explain the Pythagorean theorem visually"
 
 On success, final media is written under output/.
 
+## FastAPI Service (Axion Integration)
+
+Run the HTTP service:
+
+```bash
+uv run fastapi dev server.py
+```
+
+or:
+
+```bash
+uv run uvicorn server:app --reload --port 8010
+```
+
+Health:
+
+```bash
+curl http://localhost:8010/health
+```
+
+Create job:
+
+```bash
+curl -X POST http://localhost:8010/jobs \
+  -H "Content-Type: application/json" \
+  -d '{
+    "job_id": "job_test_1",
+    "prompt": "Explain binary search with a simple animated example",
+    "webhook_url": "http://localhost:8000/internal/video-jobs/job_test_1/events",
+    "webhook_secret": "dev-secret",
+    "canvas_id": "canvas-test",
+    "block_id": "block-test"
+  }'
+```
+
+Response:
+
+```json
+{"job_id":"job_test_1","status":"accepted"}
+```
+
+The service runs generation in a background task, sends milestone webhooks, uploads
+the final mp4 to Cloudinary, then sends a completed webhook with the Cloudinary URL.
+
 ## Configuration Reference
 
 Environment variables:
@@ -157,6 +201,11 @@ Environment variables:
 - SKILLS_DIR (default: ./skills_loader/skills)
 - SANDBOX_TIMEOUT (seconds)
 - MAX_RETRIES
+- MANIM_SERVICE_WEBHOOK_TIMEOUT (default: 10)
+- CLOUDINARY_CLOUD_NAME
+- CLOUDINARY_API_KEY
+- CLOUDINARY_API_SECRET
+- CLOUDINARY_FOLDER (default: axion/generated-videos)
 
 ## Error Handling Strategy
 
