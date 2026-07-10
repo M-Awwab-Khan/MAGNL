@@ -16,7 +16,9 @@ dependencies = [
     "pydantic",
     "python-dotenv",
     "rich",
-    "httpx"
+    "httpx",
+    "fastapi[standard]",
+    "cloudinary",
 ]
 
 [build-system]
@@ -27,6 +29,7 @@ build-backend = "hatchling.build"
 packages = [
     "agents",
     "core",
+    "service",
     "skills_loader",
     "utils",
 ]
