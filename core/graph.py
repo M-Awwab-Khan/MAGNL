@@ -6,15 +6,17 @@ Defines the LangGraph StateGraph that connects all agents.
 Pipeline:
   math_understanding
        ↓
-  skill_loader
+    skill_loader
+            ↓
+  tts_narration
+      ↓
+  beat_aligner
       ↓
   code_writer  ←──────────────────────────────┐
        ↓                                       │ retry (≤ MAX_RETRIES)
   sandbox_executor                             │
        ↓ (fail) ────────────────────────────── ┘
        ↓ (success)
-  [tts_narration]  ← runs in sequence (LangGraph v0.2 is sequential)
-       ↓
   assembler
        ↓
   END
@@ -26,6 +28,7 @@ from langgraph.graph import END, START, StateGraph
 
 from agents import (
     run_assembler,
+    run_beat_aligner,
     run_code_writer,
     run_math_understanding,
     run_skill_loader,
@@ -48,6 +51,12 @@ def _node_math_understanding(state: dict) -> dict:
 def _node_code_writer(state: dict) -> dict:
     s = AgentState(**state)
     s = run_code_writer(s)
+    return s.model_dump()
+
+
+def _node_beat_aligner(state: dict) -> dict:
+    s = AgentState(**state)
+    s = run_beat_aligner(s)
     return s.model_dump()
 
 
@@ -81,7 +90,7 @@ def _node_assembler(state: dict) -> dict:
 def _route_after_sandbox(state: dict) -> str:
     """
     After sandbox execution:
-      - success → tts_narration
+            - success → assembler
       - failure + retries remaining → code_writer (increment retry_count)
       - failure + no retries → END (failed)
     """
@@ -89,7 +98,7 @@ def _route_after_sandbox(state: dict) -> str:
     s = AgentState(**state)
 
     if s.execution_result and s.execution_result.success:
-        return "tts_narration"
+        return "assembler"
 
     if s.retry_count < cfg.max_retries:
         return "retry_code_writer"
@@ -128,17 +137,20 @@ def build_graph() -> StateGraph:
     # ── Register nodes ─────────────────────────────────────────────────────
     builder.add_node("math_understanding", _node_math_understanding)
     builder.add_node("skill_loader", _node_skill_loader)
+    builder.add_node("tts_narration", _node_tts_narration)
+    builder.add_node("beat_aligner", _node_beat_aligner)
     builder.add_node("code_writer", _node_code_writer)
     builder.add_node("sandbox_executor", _node_sandbox_executor)
     builder.add_node("increment_retry", _node_increment_retry)
     builder.add_node("mark_failed", _node_mark_failed)
-    builder.add_node("tts_narration", _node_tts_narration)
     builder.add_node("assembler", _node_assembler)
 
     # ── Edges ──────────────────────────────────────────────────────────────
     builder.add_edge(START, "math_understanding")
     builder.add_edge("math_understanding", "skill_loader")
-    builder.add_edge("skill_loader", "code_writer")
+    builder.add_edge("skill_loader", "tts_narration")
+    builder.add_edge("tts_narration", "beat_aligner")
+    builder.add_edge("beat_aligner", "code_writer")
     builder.add_edge("code_writer", "sandbox_executor")
 
     # Conditional routing after sandbox
@@ -146,7 +158,7 @@ def build_graph() -> StateGraph:
         "sandbox_executor",
         _route_after_sandbox,
         {
-            "tts_narration": "tts_narration",
+            "assembler": "assembler",
             "retry_code_writer": "increment_retry",
             "fail": "mark_failed",
         },
@@ -159,7 +171,6 @@ def build_graph() -> StateGraph:
     builder.add_edge("mark_failed", END)
 
     # Success path
-    builder.add_edge("tts_narration", "assembler")
     builder.add_edge("assembler", END)
 
     return builder.compile()

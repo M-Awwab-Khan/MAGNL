@@ -31,6 +31,7 @@ def log_agent(name: str, message: str = "") -> None:
     icon = {
         "math_understanding": "🧮",
         "skill_loader": "📚",
+        "beat_aligner": "⏱️",
         "code_writer": "✍️",
         "sandbox_executor": "⚙️",
         "tts_narration": "🎙️",
@@ -63,6 +64,30 @@ def log_code(code: str, attempt: int) -> None:
         line_numbers=True,
     )
     console.print(syntax)
+
+
+def log_beat_manifest(beat_manifest) -> None:
+    table = Table(title="Beat Timing Manifest", show_header=True)
+    table.add_column("Beat", style="cyan")
+    table.add_column("Raw Audio", justify="right")
+    table.add_column("Target", justify="right")
+    table.add_column("Atempo", justify="right")
+
+    for beat in beat_manifest.beats:
+        table.add_row(
+            str(beat.beat_index),
+            f"{beat.raw_duration_seconds:.2f}s",
+            f"{beat.target_duration_seconds:.2f}s",
+            f"{beat.atempo_factor:.3f}",
+        )
+
+    table.add_row(
+        "[bold]TOTAL[/]",
+        "",
+        f"[bold]{beat_manifest.total_audio_duration_seconds:.2f}s[/]",
+        "",
+    )
+    console.print(table)
 
 
 def log_retry(attempt: int, error: str) -> None:
